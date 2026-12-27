@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jarvis</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:#030d14;color:#bfefff;font:14px "Space Mono",ui-monospace,monospace;min-height:100vh;display:flex;flex-direction:column}
+header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:18px 28px;border-bottom:1px solid #15404c}
+h1{font-size:22px;letter-spacing:8px}
+#clock{font-size:34px;letter-spacing:5px;text-shadow:0 0 14px #5ee7ff66}
+main{flex:1;display:grid;grid-template-columns:minmax(220px,1fr) minmax(300px,2fr) minmax(220px,1fr);gap:20px;padding:22px}
+@media(max-width:850px){main{grid-template-columns:1fr}}
+section{border:1px solid #1b4654;background:#06151e;padding:18px;margin-bottom:18px}
+h2{font-size:13px;font-weight:400;letter-spacing:3px;border-bottom:1px solid #15404c;padding-bottom:10px;margin-bottom:10px}
+.row{display:flex;justify-content:space-between;gap:10px;padding:5px 0;color:#8ab4bf}
+.row b{color:#4ee0a0;font-weight:400;text-align:right}
+#centre{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
+canvas{width:min(100%,460px);aspect-ratio:1;cursor:pointer}
+#status{letter-spacing:4px;font-weight:700}
+input,select,button{background:#04121a;color:#bfefff;border:1px solid #1b4654;padding:8px;font:inherit;width:100%;margin-top:8px}
+button{cursor:pointer}
+#log{max-height:320px;overflow:auto;line-height:1.5}
+#log p{margin-bottom:8px}
+a{color:#5ee7ff}
+#apps{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#apps a{border:1px solid #1b4654;padding:10px 4px;text-align:center;text-decoration:none;font-size:12px;text-transform:capitalize}
+#apps a:hover,button:hover{border-color:#5ee7ff;box-shadow:0 0 10px #5ee7ff55}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>JARVIS</h1><small>PERSONAL OPERATIONS</small></div>
+  <div id="clock"></div>
+  <button id="stop" style="width:auto">STOP</button>
+</header>
+<main>
+  <div>
+    <section><h2>SYSTEM VITALS</h2>
+      <div class="row">Microphone<b id="vMic">OFF</b></div>
+      <div class="row">AI brain<b id="vAI">NO KEY</b></div>
+      <div class="row">Timers<b id="vTimers">0</b></div>
+    </section>
+    <section><h2>SETUP</h2>
+      <input id="key" type="password" placeholder="Paste Groq or Gemini API key">
+      <button id="save">Save key on this device</button>
+      <select id="model"></select>
+      <select id="voice"></select>
+      <button id="test">Test voice</button>
+      <input id="elKey" type="password" placeholder="ElevenLabs API key (optional)">
+      <input id="elVoice" placeholder="ElevenLabs voice ID (optional)">
+      <button id="elSave">Save ElevenLabs voice</button>
+    </section>
+  </div>
+  <div id="centre">
+    <canvas id="orb" width="600" height="600"></canvas>
+    <div id="status">VOICE LINK OFFLINE</div>
+    <small>FIRST TIME: TAP THE ORB TO ALLOW THE MIC. THEN JUST SAY "JARVIS..."</small>
+    <small id="heard">Heard: nothing yet</small>
+    <input id="typed" placeholder="Or type here and press Enter">
+  </div>
+  <div>
+    <section><h2>APPS</h2><div id="apps"></div></section>
+    <section><h2>TRY SAYING</h2>
+      <div class="row">Jarvis, what time is it</div>
+      <div class="row">Jarvis, open YouTube</div>
+      <div class="row">Jarvis, set a timer for 5 minutes</div>
+      <div class="row">Jarvis, good morning</div>
+      <div class="row">Jarvis, weather in London</div>
+      <div class="row">Jarvis, remember buy milk</div>
+      <div class="row">Jarvis, what is 12 times 8</div>
+      <div class="row">Jarvis, what can you do</div>
+    </section>
+    <section><h2>CONVERSATION</h2><div id="log"></div></section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const store = {
+  get(k){ try { return localStorage.getItem(k) || ""; } catch { return ""; } },
+  set(k,v){ try { localStorage.setItem(k,v); } catch {} }
+};
+const API = "https://api.groq.com/openai/v1";
+const GEM = "https://generativelanguage.googleapis.com/v1beta/";
+const isGroq = k => k.startsWith("gsk_");
+const SITES = {youtube:"https://youtube.com",gmail:"https://mail.google.com",drive:"https://drive.google.com",
+  calendar:"https://calendar.google.com",docs:"https://docs.google.com",maps:"https://maps.google.com",
+  spotify:"https://open.spotify.com",classroom:"https://classroom.google.com",
+  photos:"https://photos.google.com",keep:"https://keep.google.com",meet:"https://meet.google.com",slides:"https://slides.google.com",
+  sheets:"https://sheets.google.com",translate:"https://translate.google.com",news:"https://news.google.com",whatsapp:"https://web.whatsapp.com",
+  netflix:"https://netflix.com",discord:"https://discord.com/app",instagram:"https://instagram.com",tiktok:"https://tiktok.com",
+  wikipedia:"https://wikipedia.org",canva:"https://canva.com",twitch:"https://twitch.tv",roblox:"https://roblox.com",google:"https://google.com"};
+let listening=false, speaking=false, rec=null, awaitingUntil=0, timers=0, history=[];
+
+function log(who,text){
+  const p=document.createElement("p"); p.textContent=who+": "+text;
+  $("log").append(p); $("log").scrollTop=1e9; return p;
+}
+function status(s){ $("status").textContent=s; }
+
+let turn=0, audio=null;
+function quiet(){ turn++; speechSynthesis.cancel(); if(audio){ audio.pause(); audio=null; } }
+async function say(text){
+  log("JARVIS",text);
+  quiet();
+  const mine=turn, key=store.get("elKey"), id=store.get("elVoice");
+  if(!key || !id) return browserSay(text);
+  speaking=true; if(rec) rec.abort(); status("SPEAKING");
+  try{
+    const r=await fetch("https://api.elevenlabs.io/v1/text-to-speech/"+encodeURIComponent(id),{method:"POST",
+      headers:{"xi-api-key":key,"Content-Type":"application/json"},
+      body:JSON.stringify({text,model_id:"eleven_flash_v2_5"})});
+    if(!r.ok) throw new Error("error "+r.status);
+    const url=URL.createObjectURL(await r.blob());
+    if(mine!==turn) return;
+    audio=new Audio(url);
+    audio.onended=()=>{ URL.revokeObjectURL(url); done(); };
+    await audio.play();
+  }catch(e){
+    if(mine!==turn) return;
+    $("heard").textContent="ElevenLabs failed ("+e.message+"), using browser voice";
+    browserSay(text);
+  }
+}
+function browserSay(text){
+  speechSynthesis.cancel();
+  speaking=true; if(rec) rec.abort();
+  const parts=text.replace(/[*#`_]/g,"").match(/[^.!?]+[.!?]*/g) || [text];
+  const voices=speechSynthesis.getVoices();
+  const voice=voices.find(v=>v.name===$("voice").value);
+  parts.forEach((part,i)=>{
+    const u=new SpeechSynthesisUtterance(part);
+    if(voice) u.voice=voice;
+    u.lang=voice?voice.lang:"en-GB"; u.pitch=0.85; u.rate=0.92;
+    if(i===parts.length-1) u.onend=done;
+    u.onerror=e=>{ if(i===parts.length-1 || e.error==="not-allowed") done(); if(e.error==="not-allowed") status("TAP ONCE TO ENABLE MY VOICE"); };
+    speechSynthesis.speak(u);
+  });
+  status("SPEAKING");
+}
+function done(){ speaking=false; status(listening?"LISTENING":"VOICE LINK OFFLINE"); listen(); }
+
+function listen(){
+  if(!listening || speaking) return;
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){ say("This browser cannot do speech recognition."); listening=false; return; }
+  if(rec) return;
+  rec=new SR(); rec.lang="en-GB"; rec.continuous=true;
+  rec.onstart=()=>{ $("vMic").textContent="LIVE"; status("LISTENING"); };
+  rec.onresult=e=>{
+    const said=e.results[e.results.length-1][0].transcript.trim();
+    $("heard").textContent="Heard: "+said;
+    const m=said.match(/\b(?:jarvis|jervis|jarvas|jarves)\b[\s,.!?]*(.*)/i);
+    if(m && m[1]) handle(m[1]);
+    else if(m){ awaitingUntil=Date.now()+15000; say("What is it, sir?"); }
+    else if(Date.now()<awaitingUntil) handle(said);
+  };
+  rec.onerror=e=>{
+    if(e.error!=="aborted") $("heard").textContent="Mic message: "+e.error;
+    if(e.error==="not-allowed"||e.error==="service-not-allowed"){
+      listening=false; status("MICROPHONE BLOCKED"); $("vMic").textContent="BLOCKED";
+    }
+  };
+  rec.onend=()=>{ rec=null; if(listening && !speaking) setTimeout(listen,300); };
+  try { rec.start(); } catch { rec=null; setTimeout(listen,1000); }
+}
+
+const notes=()=>{ try{ return JSON.parse(store.get("notes")||"[]"); }catch{ return []; } };
+for(const n of ["youtube","gmail","drive","docs","calendar","classroom","photos","maps","spotify","whatsapp","netflix","google"]){
+  const a=document.createElement("a"); a.textContent=n; a.href=SITES[n]; a.target="_blank"; a.rel="noopener"; $("apps").append(a);
+}
+async function weather(city){
+  const g=await (await fetch("https://geocoding-api.open-meteo.com/v1/search?count=1&name="+encodeURIComponent(city))).json();
+  const c=g.results?.[0];
+  if(!c) return "I couldn't find "+city+".";
+  const w=await (await fetch("https://api.open-meteo.com/v1/forecast?current=temperature_2m&daily=temperature_2m_max,precipitation_probability_max&forecast_days=1&timezone=auto&latitude="+c.latitude+"&longitude="+c.longitude)).json();
+  return "In "+c.name+" it is "+Math.round(w.current.temperature_2m)+" degrees, with a high of "+Math.round(w.daily.temperature_2m_max[0])+" and a "+w.daily.precipitation_probability_max[0]+" percent chance of rain.";
+}
+async function extras(low){
+  let m;
+  const city=store.get("city")||"London";
+  if(/^(stop|be quiet|shush)$/.test(low)){ quiet(); done(); return true; }
+  if(/what can you do|^help$/.test(low)) say("I can open apps, search, set timers, check the weather, keep notes, do sums and tell jokes, sir.");
+  else if((m=low.match(/^my (?:city|town) is (.+)/))){ store.set("city",m[1]); say("Noted. Your town is "+m[1]+"."); }
+  else if((m=low.match(/weather(?: like)?(?: (?:in|for) (.+?))?(?: today)?$/))){
+    try{ say(await weather(m[1]||city)); }catch{ say("I couldn't get the weather, sir."); }
+  }
+  else if(/good morning/.test(low)){
+    let w=""; try{ w=await weather(city); }catch{}
+    const n=notes();
+    say("Good morning, sir. It is "+new Date().toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"})+". "+w+(n.length?" Your notes: "+n.join(". ")+".":" You have no notes."));
+  }
+  else if((m=low.match(/^(?:remember|make a note|note)(?: that| to)? (.+)/))){ store.set("notes",JSON.stringify([...notes(),m[1]])); say("I've noted that, sir."); }
+  else if(/(read|what are) my notes/.test(low)) say(notes().length?"Your notes: "+notes().join(". ")+".":"You have no notes, sir.");
+  else if(/(clear|delete) my notes/.test(low)){ store.set("notes","[]"); say("Notes cleared."); }
+  else if((m=low.match(/^(?:what(?:'s| is) )?(-?\d+(?:\.\d+)?) ?(plus|\+|minus|-|times|multiplied by|x|\*|×|divided by|\/|÷) ?(-?\d+(?:\.\d+)?)$/))){
+    const a=+m[1], b=+m[3], o=m[2];
+    const r=/plus|\+/.test(o)?a+b : /minus|^-$/.test(o)?a-b : /times|multiplied|x|\*|×/.test(o)?a*b : b===0?null:a/b;
+    say(r===null?"You can't divide by zero, sir.":"That's "+Math.round(r*10000)/10000+".");
+  }
+  else if(/flip a coin|toss a coin/.test(low)) say(Math.random()<.5?"Heads.":"Tails.");
+  else if(/roll (a |the )?(dice|die)/.test(low)) say("You rolled a "+(1+Math.floor(Math.random()*6))+".");
+  else return false;
+  return true;
+}
+async function handle(q){
+  awaitingUntil=0; log("YOU",q);
+  const low=q.toLowerCase().replace(/[.?!]$/,"");
+  let m;
+  if(/what('?s| is)? the time|what time is it/.test(low))
+    return say("It is "+new Date().toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"}));
+  if(await extras(low)) return;
+  if((m=low.match(/^(?:(?:can|could) you )?(?:please )?open (?:up )?(.+?)(?: for me)?(?: please)?$/))){
+    const name=m[1].replace(/^(my|the) /,"").replace("google ","").replace("you tube","youtube"), url=SITES[name];
+    if(!url) return say("I don't have a link for "+name+" yet.");
+    if(window.open(url,"_blank")) return say("Opening "+name);
+    const p=log("JARVIS","Pop-up blocked. "); const a=document.createElement("a");
+    a.href=url; a.target="_blank"; a.textContent="Open "+name; p.append(a);
+    return say("Please allow pop-ups for me.");
+  }
+  if((m=low.match(/^(?:search (youtube|google) for|play) (.+?)(?: on youtube)?$/))){
+    const yt=m[1]!=="google";
+    const url=(yt?"https://www.youtube.com/results?search_query=":"https://www.google.com/search?q=")+encodeURIComponent(m[2]);
+    if(window.open(url,"_blank")) return say("Searching for "+m[2]);
+    return say("Please allow pop-ups for me.");
+  }
+  if((m=low.match(/timer for (\d+) (second|minute|hour)/))){
+    const n=+m[1], ms=n*{second:1e3,minute:6e4,hour:36e5}[m[2]];
+    $("vTimers").textContent=++timers;
+    setTimeout(()=>{ $("vTimers").textContent=--timers; say("Your "+n+" "+m[2]+" timer is finished."); },ms);
+    return say("Timer set for "+n+" "+m[2]+(n===1?"":"s"));
+  }
+  const key=store.get("groqKey");
+  if(!key || $("vAI").textContent!=="ONLINE") return noKey(low);
+  status("THINKING");
+  history.push({role:"user",content:q}); history=history.slice(-10);
+  try{
+    if(!isGroq(key)){
+      const g=await fetch(GEM+"models/"+$("model").value+":generateContent",{method:"POST",
+        headers:{"x-goog-api-key":key,"Content-Type":"application/json"},
+        body:JSON.stringify({systemInstruction:{parts:[{text:"You are Jarvis, a calm British butler-style assistant. Reply in plain spoken English, under 60 words. You cannot control the device or look things up live."}]},
+          contents:history.map(h=>({role:h.role==="assistant"?"model":"user",parts:[{text:h.content}]}))})});
+      if(!g.ok) throw new Error(g.status===429?"I've hit the free limit. Try again shortly.":"Gemini returned error "+g.status+".");
+      const text=(await g.json()).candidates?.[0]?.content?.parts?.map(x=>x.text||"").join("");
+      if(!text) throw new Error("I didn't get an answer. Try again.");
+      history.push({role:"assistant",content:text}); return say(text);
+    }
+    const r=await fetch(API+"/chat/completions",{method:"POST",
+      headers:{Authorization:"Bearer "+key,"Content-Type":"application/json"},
+      body:JSON.stringify({model:$("model").value,messages:[{role:"system",content:
+        "You are Jarvis, a calm, dry-witted British butler-style assistant who calls the user sir now and then. Reply in plain spoken English, under 60 words. You cannot control the device or look things up live, so never claim you did. The time now is "+new Date().toString()},...history]})});
+    if(!r.ok) throw new Error(r.status===429?"I've hit the free limit. Try again shortly.":r.status===401?"That key was rejected.":"The AI service returned error "+r.status+".");
+    const reply=(await r.json()).choices[0].message.content;
+    history.push({role:"assistant",content:reply}); say(reply);
+  }catch(e){ history.pop(); say(e.message); }
+}
+
+// Works with no account or key: a few jokes, the date, and Wikipedia
+async function noKey(low){
+  if(/\bjoke\b/.test(low)){
+    const jokes=["Why did the computer go to the doctor? It had a virus.","Why don't boats ever get lost? They always follow the current.","I would tell you a UDP joke, sir, but you might not get it."];
+    return say(jokes[Math.floor(Math.random()*jokes.length)]);
+  }
+  if(/what('?s| is) (the date|today)|what day is it/.test(low))
+    return say("Today is "+new Date().toLocaleDateString("en-GB",{weekday:"long",day:"numeric",month:"long",year:"numeric"}));
+  const m=low.match(/^(?:who|what)(?:'s| is| are| was| were) (?:a |an |the )?(.+)|^(?:tell me about|explain) (.+)/);
+  if(!m) return say("I can't answer that without an AI key, sir. Try asking who or what something is.");
+  status("THINKING");
+  try{
+    const f=await fetch("https://en.wikipedia.org/w/api.php?origin=*&action=query&format=json&generator=search&gsrlimit=1&prop=extracts&exintro=1&explaintext=1&exsentences=2&gsrsearch="+encodeURIComponent(m[1]||m[2]));
+    const page=Object.values((await f.json()).query?.pages||{})[0];
+    say(page?.extract ? "According to Wikipedia: "+page.extract : "I couldn't find that, sir.");
+  }catch{ say("I couldn't reach Wikipedia, sir."); }
+}
+async function loadModels(){
+  const key=store.get("groqKey"); if(!key) return;
+  try{
+    if(!isGroq(key)){
+      const g=await fetch(GEM+"models?pageSize=200",{headers:{"x-goog-api-key":key}});
+      if(!g.ok) throw new Error("Google rejected the key ("+g.status+")");
+      const names=(await g.json()).models.filter(x=>x.supportedGenerationMethods?.includes("generateContent")).map(x=>x.name.replace("models/",""))
+        .filter(n=>/flash/.test(n) && !/tts|image|live|audio/.test(n));
+      $("model").replaceChildren(...names.map(n=>new Option(n,n)));
+      const saved=store.get("model");
+      $("model").value=names.includes(saved)?saved:(names.find(n=>n==="gemini-3.1-flash-lite")||names.find(n=>n.includes("flash-lite"))||names[0]);
+      $("vAI").textContent="ONLINE"; $("heard").textContent="AI brain connected";
+      return;
+    }
+    const r=await fetch(API+"/models",{headers:{Authorization:"Bearer "+key}});
+    if(!r.ok) throw new Error(r.status===401?"Groq rejected the key (401). Make a new one and copy all of it":r.status===403?"Groq refused access (403)":"Groq error "+r.status);
+    const ids=(await r.json()).data.map(x=>x.id).filter(id=>!/whisper|tts|guard|orpheus|embed/i.test(id)).sort();
+    $("model").replaceChildren(...ids.map(id=>new Option(id,id)));
+    const pick=store.get("model") || ids.find(id=>id.includes("gpt-oss-20b")) || ids[0];
+    if(ids.includes(pick)) $("model").value=pick;
+    $("vAI").textContent="ONLINE";
+    $("heard").textContent="AI brain connected";
+  }catch(e){
+    $("vAI").textContent="KEY ERROR";
+    $("heard").textContent="Key problem: "+(e instanceof TypeError?"could not reach the AI service. Check internet or ad blocker":e.message);
+  }
+}
+
+$("save").onclick=()=>{ store.set("groqKey",$("key").value.replace(/[^A-Za-z0-9_.-]/g,"")); $("key").value=""; loadModels(); };
+$("model").onchange=()=>store.set("model",$("model").value);
+$("typed").onkeydown=e=>{ if(e.key==="Enter" && e.target.value.trim()){ handle(e.target.value.trim()); e.target.value=""; } };
+$("orb").onclick=()=>{ listening=true; say("At your service, sir."); };
+function loadVoices(){
+  const all=speechSynthesis.getVoices().filter(v=>v.lang.startsWith("en"));
+  if(!all.length) return;
+  all.sort((a,b)=>(b.lang==="en-GB")-(a.lang==="en-GB"));
+  $("voice").replaceChildren(...all.map(v=>new Option(v.name+" ("+v.lang+")",v.name)));
+  const pick=all.find(v=>v.name===store.get("voice")) || all.find(v=>v.lang==="en-GB" && /\bmale/i.test(v.name)) || all[0];
+  $("voice").value=pick.name;
+}
+speechSynthesis.onvoiceschanged=loadVoices; loadVoices();
+$("voice").onchange=()=>store.set("voice",$("voice").value);
+$("elSave").onclick=()=>{ const k=$("elKey").value.trim(); if(k) store.set("elKey",k); store.set("elVoice",$("elVoice").value.trim()); $("elKey").value=""; say("Good evening, sir."); };
+$("elVoice").value=store.get("elVoice");
+$("test").onclick=()=>say("Good evening, sir. All systems are ready.");
+// Start listening by itself once the microphone has been allowed before
+navigator.permissions?.query({name:"microphone"}).then(p=>{ if(p.state==="granted"){ listening=true; listen(); } }).catch(()=>{});
+$("stop").onclick=()=>{ listening=false; speaking=false; quiet(); if(rec) rec.abort(); $("vMic").textContent="OFF"; status("VOICE LINK OFFLINE"); };
+
+const c=$("orb").getContext("2d");
+const dots=Array.from({length:700},()=>({r:Math.sqrt(Math.random())*205+20,a:Math.random()*7,s:Math.random()*2+.5}));
+function draw(t){
+  c.clearRect(0,0,600,600);
+  const g=c.createRadialGradient(300,300,0,300,300,speaking?110+Math.sin(t/90)*25:90);
+  g.addColorStop(0,"#fff"); g.addColorStop(.35,"#8cecff"); g.addColorStop(1,"transparent");
+  c.fillStyle=g; c.fillRect(0,0,600,600);
+  c.fillStyle="#6fd6ee";
+  dots.forEach(d=>{ const a=d.a+t/(speaking?5000:18000); c.fillRect(300+Math.cos(a)*d.r,300+Math.sin(a)*d.r,d.s,d.s); });
+  c.strokeStyle="#5ee7ff55"; c.lineWidth=10; c.setLineDash([3,18]); c.lineDashOffset=t/80;
+  c.beginPath(); c.arc(300,300,250,0,7); c.stroke();
+  c.lineWidth=1; c.setLineDash([]);
+  c.beginPath(); c.arc(300,300,285,0,7); c.stroke();
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+setInterval(()=>$("clock").textContent=new Date().toLocaleTimeString("en-GB"),500);
+loadModels();
+</script>
+</body>
+</html>
